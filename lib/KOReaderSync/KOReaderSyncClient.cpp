@@ -14,6 +14,7 @@
 #include <esp_crt_bundle.h>
 #include <esp_err.h>
 #include <esp_http_client.h>
+#include <mbedtls/base64.h>
 #endif
 
 #include <cstdio>
@@ -178,6 +179,31 @@ esp_err_t httpEventHandler(esp_http_client_event_t* evt) {
   return ESP_OK;
 }
 
+// Build a preemptive "Basic <base64(user:pass)>" header value.
+//
+// esp_http_client only emits Basic credentials *reactively*: it waits for a 401 carrying a
+// "WWW-Authenticate: Basic" challenge, then retries with the Authorization header. Calibre-Web-Automated's
+// /kosync endpoint returns a bare 401 (no challenge) and authenticates via Basic only, so the reactive
+// path never fires and the password is never sent. We therefore attach the header ourselves, exactly like
+// the KOReader cwasync plugin and our simulator path (Arduino HTTPClient::setAuthorization) do.
+std::string buildBasicAuthHeader() {
+  const std::string creds = KOREADER_STORE.getUsername() + ":" + KOREADER_STORE.getPassword();
+
+  // First call with a null buffer asks mbedTLS for the required size (incl. NUL terminator).
+  size_t needed = 0;
+  mbedtls_base64_encode(nullptr, 0, &needed, reinterpret_cast<const unsigned char*>(creds.data()), creds.size());
+
+  std::string encoded(needed, '\0');
+  size_t written = 0;
+  if (mbedtls_base64_encode(reinterpret_cast<unsigned char*>(&encoded[0]), encoded.size(), &written,
+                            reinterpret_cast<const unsigned char*>(creds.data()), creds.size()) != 0) {
+    LOG_ERR("KOSync", "Failed to base64-encode Basic auth credentials");
+    return "";
+  }
+  encoded.resize(written);
+  return "Basic " + encoded;
+}
+
 // Create configured esp_http_client with small TLS buffers
 esp_http_client_handle_t createClient(const char* url, ResponseBuffer* buf,
                                       esp_http_client_method_t method = HTTP_METHOD_GET) {
@@ -191,16 +217,14 @@ esp_http_client_handle_t createClient(const char* url, ResponseBuffer* buf,
   config.buffer_size_tx = HTTP_BUF_SIZE;
   config.crt_bundle_attach = esp_crt_bundle_attach;
 
-  // HTTP Basic Auth for Calibre-Web-Automated compatibility
-  config.username = KOREADER_STORE.getUsername().c_str();
-  config.password = KOREADER_STORE.getPassword().c_str();
-  config.auth_type = HTTP_AUTH_TYPE_BASIC;
-
   esp_http_client_handle_t client = esp_http_client_init(&config);
   if (!client) return nullptr;
 
-  // KOSync auth headers
+  // Preemptive HTTP Basic Auth for Calibre-Web-Automated compatibility (see buildBasicAuthHeader).
+  // x-auth-user/x-auth-key are still sent for the standard sync.koreader.rocks server, which uses them.
+  const std::string basicAuth = buildBasicAuthHeader();
   if (esp_http_client_set_header(client, "Accept", "application/vnd.koreader.v1+json") != ESP_OK ||
+      esp_http_client_set_header(client, "Authorization", basicAuth.c_str()) != ESP_OK ||
       esp_http_client_set_header(client, "x-auth-user", KOREADER_STORE.getUsername().c_str()) != ESP_OK ||
       esp_http_client_set_header(client, "x-auth-key", KOREADER_STORE.getMd5Password().c_str()) != ESP_OK) {
     LOG_ERR("KOSync", "Failed to set auth headers");

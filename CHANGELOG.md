@@ -1,4 +1,9 @@
 # Changelog
+## [Unreleased]
+
+### Fixed
+- KOReader progress sync now authenticates with Calibre-Web-Automated (CWA) servers on the device. Credentials are sent with every request instead of only after a server challenge that CWA never issues, so on-device sync no longer fails with an authentication error. To sync against CWA, set the Sync Server URL to `https://<your-cwa-host>/kosync` and Document Matching to `Binary`.
+
 ## [v1.3.4] - 2026-06-24
 
 ### Added
